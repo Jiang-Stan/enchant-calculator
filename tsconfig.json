@@ -13,5 +13,5 @@
     "noUnusedParameters": true,
     "skipLibCheck": true
   },
-  "include": ["web/**/*.mjs", "tests/**/*.mjs"]
+  "include": ["server.mjs", "web/**/*.mjs", "tests/**/*.mjs"]
 }
