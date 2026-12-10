@@ -1,4 +1,4 @@
-export const RULES_VERSION = '2026.1';
+export const RULES_VERSION = '2026.2';
 export const TOTAL_AFFIX_POOL = 25;
 export const SLOT_OPTIONS = /** @type {const} */ ([3, 4, 5]);
 export const COST_UNLOCKED = 1;
@@ -9,6 +9,7 @@ export const AFFIX_GROUPS = /** @type {const} */ ([
   { id: 'defense', label: '生存类' },
   { id: 'utility', label: '功能类' },
   { id: 'summon', label: '召唤类' },
+  { id: 'life', label: '生活技能' },
 ]);
 
 /** @typedef {typeof AFFIX_GROUPS[number]['id']} AffixGroup */
@@ -66,13 +67,16 @@ function defineAffix(id, name, group, unit, range) {
 export const AFFIXES = [
   defineAffix('crit_dmg', '爆伤', 'offense', '%', [5, 30]),
   defineAffix('dot', '持续伤害', 'offense', '%', [5, 19]),
-  defineAffix('atk', '攻击', 'offense', '%', [3, 13]),
-  defineAffix('matk', '法伤', 'offense', '%', [3, 13]),
+  defineAffix('atk', '攻击%', 'offense', '%', [3, 13]),
+  defineAffix('atk_flat', '攻击', 'offense', '', [3, 13]),
+  defineAffix('matk', '法伤%', 'offense', '%', [3, 13]),
+  defineAffix('matk_flat', '魔法伤害', 'offense', '', [3, 13]),
   defineAffix('crit', '暴击', 'offense', '', [1, 5]),
   defineAffix('hit', '命中', 'offense', '', [1, 5]),
   defineAffix('pdef', '物防', 'defense', '%', [3, 13]),
   defineAffix('mdef', '魔防', 'defense', '%', [3, 13]),
-  defineAffix('hp', '生命', 'defense', '%', [3, 13]),
+  defineAffix('hp', '最大生命值%', 'defense', '%', [3, 13]),
+  defineAffix('hp_flat', '最大生命值', 'defense', '', [30, 120]),
   defineAffix('heal', '治疗', 'defense', '%', [3, 13]),
   defineAffix('crit_res', '抗暴', 'defense', '', [4, 11]),
   defineAffix('dodge', '闪避', 'defense', '', [1, 5]),
@@ -81,6 +85,11 @@ export const AFFIXES = [
   defineAffix('sum_hp', '召生', 'summon', '%', [5, 20]),
   defineAffix('sum_crit', '召暴击', 'summon', 'tier', 6),
   defineAffix('sum_hit', '召命中', 'summon', 'tier', 6),
+  defineAffix('map_speed', '大地图移动速度', 'life', '%', [10, 40]),
+  defineAffix('bag_cap', '背包容量', 'life', '', [1, 2]),
+  defineAffix('gold_bonus', '金币结算', 'life', '%', [5, 13]),
+  defineAffix('stress_red', '压力减免', 'life', '%', [10, 25]),
+  defineAffix('food_heal', '食物治疗效果', 'life', '%', [10, 100]),
 ];
 
 const byId = new Map(AFFIXES.map(affix => [affix.id, affix]));
