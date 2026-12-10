@@ -1,6 +1,7 @@
 import {
   AFFIXES,
   AFFIX_GROUPS,
+  RULES_VERSION,
   formatCurrentAffix,
   getAffixById,
 } from './rules.mjs';
@@ -229,7 +230,35 @@ function readLocalPopular() {
     const raw = localStorage.getItem(LOCAL_POPULAR_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    let dirty = false;
+    /** @type {PopularRecord[]} */
+    const fresh = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') {
+        dirty = true;
+        continue;
+      }
+      if (item.rulesVersion === RULES_VERSION) {
+        fresh.push(item);
+        continue;
+      }
+      try {
+        const rebuilt = buildPopularRecord(
+          { slots: item.slots, current: item.current, targets: item.targets },
+          Number.isFinite(item.updatedAt) ? Number(item.updatedAt) : Date.now(),
+        );
+        if (rebuilt) {
+          rebuilt.record.count = Number.isInteger(item.count) && item.count > 0 ? item.count : 1;
+          fresh.push(rebuilt.record);
+        }
+        dirty = true;
+      } catch {
+        dirty = true;
+      }
+    }
+    if (dirty) writeLocalPopular(fresh);
+    return fresh;
   } catch {
     return [];
   }
@@ -758,9 +787,10 @@ function describeStageTargets(stage, plan) {
 /**
  * @param {Stage} stage
  * @param {OptimalPlan} plan
+ * @param {Map<string, string>} variableNameMap
  * @returns {string[]}
  */
-function describeBonusRules(stage, plan) {
+function describeBonusRules(stage, plan, variableNameMap) {
   if (stage.bonusKeepIds.length === 0 || stage.autoLockIds.length === 0) return [];
   const { targets, policy } = plan;
   const targetById = new Map(targets.map(t => [t.id, t]));
@@ -779,16 +809,17 @@ function describeBonusRules(stage, plan) {
       if (!autoTarget) continue;
       const autoBit = 1 << autoTarget.index;
       const pair = autoBit | bonusBit;
+      const autoLabel = variableNameMap.get(autoTarget.name) ?? autoTarget.name;
       if ((policy.bestLockMask[lock | pair] & pair) === pair) {
-        matched.push(autoTarget.name);
+        matched.push(autoLabel);
       } else {
-        unmatched.push(autoTarget.name);
+        unmatched.push(autoLabel);
       }
     }
     if (matched.length === 0) continue;
     const key = matched.join(',') + '|' + unmatched.join(',');
     const entry = grouped.get(key) ?? { bonusNames: [], matched, unmatched };
-    entry.bonusNames.push(bonusTarget.name);
+    entry.bonusNames.push(variableNameMap.get(bonusTarget.name) ?? bonusTarget.name);
     grouped.set(key, entry);
   }
 
@@ -965,7 +996,7 @@ function renderSolvedPlan(plan) {
       body.appendChild(skipRow);
     }
 
-    const bonusRules = describeBonusRules(stage, plan);
+    const bonusRules = describeBonusRules(stage, plan, variableNameMap);
     if (bonusRules.length > 0) {
       const bonusRow = h('div', 'stage-row');
       bonusRow.appendChild(h('span', 'stage-row-label', '同轮顺手保留：'));

@@ -115,7 +115,7 @@ test('极简摘要正确覆盖全解锁、从零洗满、非满值/无数值档�
   });
   assert.equal(
     fromZero?.record.summary,
-    '4词条｜从零→爆伤30攻击13暴击5命中5：先洗爆伤，再攻击，最后暴击/命中',
+    '4词条｜从零→爆伤30攻击%13暴击5命中5：先洗爆伤，再攻击%，最后暴击/命中',
   );
 
   const nonMax = canonicalizeAndSolve({
@@ -136,6 +136,61 @@ test('极简摘要正确覆盖全解锁、从零洗满、非满值/无数值档�
   });
   assert.equal(done?.record.summary, '3词条｜爆伤30→爆伤30：已全部达标，无需再洗');
   assert.equal(done?.record.expectedStones, 0);
+
+  const lifeAndFlat = buildPopularRecord({
+    slots: 4,
+    current: [{ id: 'bag_cap', rank: 2 }],
+    targets: [
+      { id: 'bag_cap', minRank: 2 },
+      { id: 'map_speed', minRank: 31 },
+      { id: 'atk', minRank: 11 },
+      { id: 'atk_flat', minRank: 11 },
+    ],
+  });
+  assert.ok(lifeAndFlat);
+  assert.match(lifeAndFlat.record.summary, /背包容量2/);
+  assert.match(lifeAndFlat.record.summary, /大地图移动速度40/);
+  assert.match(lifeAndFlat.record.summary, /攻击%13/);
+  assert.match(lifeAndFlat.record.summary, /攻击13/);
+});
+
+test('PopularStore 启动时自动刷新旧版本规则的摘要文本', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchant-popular-ver-'));
+  const file = path.join(dir, 'popular.json');
+  try {
+    fs.writeFileSync(
+      file,
+      JSON.stringify([
+        {
+          key: '[4,[],[["atk",11],["crit",5],["crit_dmg",26],["hit",5]]]',
+          slots: 4,
+          current: [],
+          targets: [
+            { id: 'atk', minRank: 11 },
+            { id: 'crit', minRank: 5 },
+            { id: 'crit_dmg', minRank: 26 },
+            { id: 'hit', minRank: 5 },
+          ],
+          summary: '4词条｜从零→爆伤30攻击13暴击5命中5：先洗爆伤，再攻击，最后暴击/命中',
+          expectedStones: 817.6,
+          count: 3,
+          updatedAt: 1000,
+          rulesVersion: '2026.1',
+        },
+      ]),
+      'utf8',
+    );
+    const store = new PopularStore(file);
+    const top = store.getTop();
+    assert.equal(top.length, 1);
+    assert.equal(top[0].count, 3);
+    assert.equal(
+      top[0].summary,
+      '4词条｜从零→爆伤30攻击%13暴击5命中5：先洗爆伤，再攻击%，最后暴击/命中',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('PopularStore 累计次数、前 10 截断与第 11 名升榜、持久化重启恢复', () => {

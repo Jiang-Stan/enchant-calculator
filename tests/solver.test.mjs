@@ -41,29 +41,32 @@ function close(actual, expected, epsilon = 1e-12) {
 }
 
 test('规则版本、分组顺序与所有词条的档位、数值及单位', () => {
-  assert.equal(RULES_VERSION, '2026.1');
+  assert.equal(RULES_VERSION, '2026.2');
   assert.equal(TOTAL_AFFIX_POOL, 25);
   assert.equal(COST_UNLOCKED, 1);
   assert.equal(COST_LOCKED, 2);
   assert.deepEqual(SLOT_OPTIONS, [3, 4, 5]);
   assert.deepEqual([0, 1, 2, 3, 4, 5].map(getRollCost), [1, 2, 2, 2, 2, 2]);
   assert.deepEqual(AFFIX_GROUPS.map(g => [g.id, g.label]),
-    [['offense', '输出类'], ['defense', '生存类'], ['utility', '功能类'], ['summon', '召唤类']]);
+    [['offense', '输出类'], ['defense', '生存类'], ['utility', '功能类'], ['summon', '召唤类'], ['life', '生活技能']]);
   assert.deepEqual(RULES, {
     rulesVersion: RULES_VERSION, totalAffixPool: TOTAL_AFFIX_POOL, slotOptions: SLOT_OPTIONS,
     costUnlocked: COST_UNLOCKED, costLocked: COST_LOCKED, affixGroups: AFFIX_GROUPS, affixes: AFFIXES,
   });
-  assert.equal(AFFIXES.length, 17);
+  assert.equal(AFFIXES.length, TOTAL_AFFIX_POOL);
   assert.deepEqual(AFFIXES.map(a => [a.id, a.name, a.group, a.unit, a.minValue, a.maxValue, a.tierCount]), [
     ['crit_dmg', '爆伤', 'offense', '%', 5, 30, 26],
     ['dot', '持续伤害', 'offense', '%', 5, 19, 15],
-    ['atk', '攻击', 'offense', '%', 3, 13, 11],
-    ['matk', '法伤', 'offense', '%', 3, 13, 11],
+    ['atk', '攻击%', 'offense', '%', 3, 13, 11],
+    ['atk_flat', '攻击', 'offense', '', 3, 13, 11],
+    ['matk', '法伤%', 'offense', '%', 3, 13, 11],
+    ['matk_flat', '魔法伤害', 'offense', '', 3, 13, 11],
     ['crit', '暴击', 'offense', '', 1, 5, 5],
     ['hit', '命中', 'offense', '', 1, 5, 5],
     ['pdef', '物防', 'defense', '%', 3, 13, 11],
     ['mdef', '魔防', 'defense', '%', 3, 13, 11],
-    ['hp', '生命', 'defense', '%', 3, 13, 11],
+    ['hp', '最大生命值%', 'defense', '%', 3, 13, 11],
+    ['hp_flat', '最大生命值', 'defense', '', 30, 120, 91],
     ['heal', '治疗', 'defense', '%', 3, 13, 11],
     ['crit_res', '抗暴', 'defense', '', 4, 11, 8],
     ['dodge', '闪避', 'defense', '', 1, 5, 5],
@@ -72,6 +75,11 @@ test('规则版本、分组顺序与所有词条的档位、数值及单位', ()
     ['sum_hp', '召生', 'summon', '%', 5, 20, 16],
     ['sum_crit', '召暴击', 'summon', 'tier', null, null, 6],
     ['sum_hit', '召命中', 'summon', 'tier', null, null, 6],
+    ['map_speed', '大地图移动速度', 'life', '%', 10, 40, 31],
+    ['bag_cap', '背包容量', 'life', '', 1, 2, 2],
+    ['gold_bonus', '金币结算', 'life', '%', 5, 13, 9],
+    ['stress_red', '压力减免', 'life', '%', 10, 25, 16],
+    ['food_heal', '食物治疗效果', 'life', '%', 10, 100, 91],
   ]);
   assert.equal(getAffixById('missing'), undefined);
   for (const a of AFFIXES) {
@@ -100,6 +108,15 @@ test('已有和目标格式区分任意档、中间档与满值', () => {
     ['sum_crit', 1, '第1/6档', '任意档位（6档全接受）', '召暴击 第1/6档', '任意召暴击'],
     ['sum_crit', 4, '第4/6档', '至少第4/6档', '召暴击 第4/6档', '召暴击 ≥第4/6档'],
     ['sum_crit', 6, '第6/6档（满值）', '满值（第6/6档）', '召暴击 第6/6档', '满召暴击（第6/6档）'],
+    ['atk', 11, '13%（满值）', '满值 13%', '攻击% 13%', '满攻击%（13%）'],
+    ['atk_flat', 11, '13（满值）', '满值 13', '攻击 13', '满攻击（13）'],
+    ['matk', 11, '13%（满值）', '满值 13%', '法伤% 13%', '满法伤%（13%）'],
+    ['matk_flat', 11, '13（满值）', '满值 13', '魔法伤害 13', '满魔法伤害（13）'],
+    ['hp', 11, '13%（满值）', '满值 13%', '最大生命值% 13%', '满最大生命值%（13%）'],
+    ['hp_flat', 91, '120（满值）', '满值 120', '最大生命值 120', '满最大生命值（120）'],
+    ['bag_cap', 2, '2（满值）', '满值 2', '背包容量 2', '满背包容量（2）'],
+    ['map_speed', 31, '40%（满值）', '满值 40%', '大地图移动速度 40%', '满大地图移动速度（40%）'],
+    ['food_heal', 91, '100%（满值）', '满值 100%', '食物治疗效果 100%', '满食物治疗效果（100%）'],
   ]);
   for (const [id, rank, label, targetLabel, currentText, targetText] of examples) {
     assert.equal(getTierByRank(affix(id), rank)?.label, label);
