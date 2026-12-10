@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>附魔重铸石计算器</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="header">
+      <div class="header-main">
+        <h1 class="title">附魔重铸石计算器</h1>
+        <p class="subtitle">根据已有词条与目标词条，算出平均最省重铸石的锁定顺序与预算</p>
+      </div>
+      <button
+        type="button"
+        id="theme-toggle"
+        class="theme-toggle"
+        aria-label="切换浅色或深色主题"
+        title="切换浅色/深色主题"
+      >
+        <span id="theme-toggle-icon" aria-hidden="true">☀</span>
+        <span id="theme-toggle-label">浅色</span>
+      </button>
+    </header>
+
+    <main class="main">
+      <!-- 槽位选择与示例 -->
+      <section class="toolbar" aria-label="附魔词条数与示例">
+        <div class="toolbar-group">
+          <span class="toolbar-label" id="slots-label">附魔总词条数</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="slots-label" id="slots-selector">
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-slots="3">3 词条</button>
+            <button type="button" class="seg-btn is-active" role="radio" aria-checked="true" data-slots="4">4 词条</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" data-slots="5">5 词条</button>
+          </div>
+        </div>
+        <div class="toolbar-actions">
+          <span class="toolbar-actions-label">载入示例：</span>
+          <button type="button" class="ghost-btn" data-preset="from-zero">4词条从零洗满</button>
+          <button type="button" class="ghost-btn" data-preset="unlock-all">已有双防抗暴补爆伤</button>
+          <button type="button" class="ghost-btn" data-preset="unlock-one">已有物防抗暴命中补持续</button>
+        </div>
+      </section>
+
+      <!-- 就地撤销提示条 -->
+      <div id="undo-notice" class="notice-banner" role="status" hidden>
+        <span id="undo-notice-text"></span>
+        <button type="button" id="undo-btn" class="link-btn">撤销</button>
+      </div>
+
+      <!-- 已有词条 + 目标词条双栏输入 -->
+      <section class="input-grid" aria-label="词条输入">
+        <div class="card input-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">已有词条</h2>
+              <p class="card-hint">填写装备当前的实际词条与数值；没有或与目标无关可留空</p>
+            </div>
+            <button type="button" id="clear-current-btn" class="text-btn">清空已有</button>
+          </div>
+          <div id="current-rows" class="slot-rows"></div>
+        </div>
+
+        <div class="card input-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">目标词条</h2>
+              <p class="card-hint">最终想洗出的词条和最低要求，可只填需要的几条</p>
+            </div>
+            <button type="button" id="clear-target-btn" class="text-btn">清空目标</button>
+          </div>
+          <div id="target-rows" class="slot-rows"></div>
+        </div>
+      </section>
+
+      <!-- 屏幕阅读器简短播报 -->
+      <div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+      <!-- 计算结果区 -->
+      <section id="result-section" class="result-section"></section>
+
+      <!-- 规则口径说明（折叠） -->
+      <details class="rules-details">
+        <summary class="rules-summary">计算口径与词条档位说明</summary>
+        <div class="rules-body">
+          <ul>
+            <li>全词条池共 25 种（17 种常用词条 + 8 种其他词条），每次刷新不重复、等概率出现；各词条数值在其整数区间内均匀随机。</li>
+            <li>消耗规则：不锁词条时每次消耗 1 颗重铸石；锁定 1 条及以上（无论锁几条）每次均消耗 2 颗重铸石。</li>
+            <li>最优解目标：从当前装备出发，使全部已选目标同时达标的<strong>平均（期望）重铸石消耗最少</strong>。</li>
+            <li>档位参考：爆伤 5%–30%（26档）、召攻/召生 5%–20%（16档）、持续伤害 5%–19%（15档）、物防/魔防/攻击/法伤/生命/治疗 3%–13%（11档）、抗暴 4–11（8档）、召暴击/召命中（6档）、暴击/命中/速度/闪避 1–5（5档）。</li>
+            <li>单次洗练存在运气波动，90% / 95% / 99% 预算分别表示按此方案洗齐目标时，对应概率下不会超过的重铸石数量（并非 100% 必出）。</li>
+          </ul>
+        </div>
+      </details>
+    </main>
+  </div>
+
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
