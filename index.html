@@ -12,7 +12,7 @@
     <header class="header">
       <div class="header-main">
         <h1 class="title">附魔重铸石计算器</h1>
-        <p class="subtitle">根据已有词条与目标词条，算出平均最省重铸石的锁定顺序与预算</p>
+        <p class="subtitle">选好已有词条与目标词条后点击查询，算出最省重铸石的锁定顺序与预算</p>
       </div>
       <button
         type="button"
@@ -27,8 +27,8 @@
     </header>
 
     <main class="main">
-      <!-- 槽位选择与示例 -->
-      <section class="toolbar" aria-label="附魔词条数与示例">
+      <!-- 槽位选择与快速填入 -->
+      <section class="toolbar" aria-label="附魔词条数设置">
         <div class="toolbar-group">
           <span class="toolbar-label" id="slots-label">附魔总词条数</span>
           <div class="segmented" role="radiogroup" aria-labelledby="slots-label" id="slots-selector">
@@ -38,7 +38,7 @@
           </div>
         </div>
         <div class="toolbar-actions">
-          <span class="toolbar-actions-label">载入示例：</span>
+          <span class="toolbar-actions-label">快速填入：</span>
           <button type="button" class="ghost-btn" data-preset="from-zero">4词条从零洗满</button>
           <button type="button" class="ghost-btn" data-preset="unlock-all">已有双防抗暴补爆伤</button>
           <button type="button" class="ghost-btn" data-preset="unlock-one">已有物防抗暴命中补持续</button>
@@ -52,12 +52,12 @@
       </div>
 
       <!-- 已有词条 + 目标词条双栏输入 -->
-      <section class="input-grid" aria-label="词条输入">
+      <section class="input-grid" id="input-grid" aria-label="词条输入">
         <div class="card input-card">
           <div class="card-header">
             <div>
               <h2 class="card-title">已有词条</h2>
-              <p class="card-hint">填写装备当前的实际词条与数值；没有或与目标无关可留空</p>
+              <p class="card-hint">选词条后默认填满值，可按实际数值调整；没有或无关可留空</p>
             </div>
             <button type="button" id="clear-current-btn" class="text-btn">清空已有</button>
           </div>
@@ -76,11 +76,29 @@
         </div>
       </section>
 
+      <!-- 查询操作栏 -->
+      <div class="query-bar">
+        <button type="button" id="query-btn" class="primary-btn">查询</button>
+        <span id="query-hint" class="query-hint" hidden></span>
+      </div>
+
       <!-- 屏幕阅读器简短播报 -->
       <div id="sr-status" class="sr-only" aria-live="polite"></div>
 
       <!-- 计算结果区 -->
       <section id="result-section" class="result-section"></section>
+
+      <!-- 常见用户搜索方案（最多10条） -->
+      <section id="popular-section" class="card popular-card" aria-labelledby="popular-title">
+        <div class="card-header popular-header">
+          <div>
+            <h2 class="card-title" id="popular-title">常见搜索方案</h2>
+            <p class="card-hint">按查询次数排序（最多显示 10 条），点击任意一条直接套用并查询</p>
+          </div>
+          <span id="popular-count-badge" class="popular-total-badge num" hidden></span>
+        </div>
+        <div id="popular-list" class="popular-list"></div>
+      </section>
 
       <!-- 规则口径说明（折叠） -->
       <details class="rules-details">

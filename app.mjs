@@ -5,17 +5,25 @@ import {
   getAffixById,
 } from './rules.mjs';
 import { solveEnchantPlan } from './solver.mjs';
+import {
+  MAX_POPULAR_ITEMS,
+  buildPopularRecord,
+  rankPopularRecords,
+} from './popular.mjs';
 
 /** @typedef {import('./solver.mjs').Slots} Slots */
+/** @typedef {import('./solver.mjs').SolveInput} SolveInput */
 /** @typedef {import('./solver.mjs').SolveResult} SolveResult */
 /** @typedef {import('./solver.mjs').OptimalPlan} OptimalPlan */
 /** @typedef {import('./solver.mjs').Stage} Stage */
 /** @typedef {import('./solver.mjs').ResolvedTarget} ResolvedTarget */
+/** @typedef {import('./popular.mjs').PopularRecord} PopularRecord */
 /** @typedef {{ id: string, rank: number | null }} SlotDraft */
 /** @typedef {{ side: 'current' | 'targets', row: number, field: 'affix' | 'rank' }} FocusTarget */
 
 const MAX_SLOTS = 5;
 const THEME_STORAGE_KEY = 'enchant-calc-theme';
+const LOCAL_POPULAR_KEY = 'enchant-calc-popular-v1';
 
 /**
  * @typedef {object} UndoSnapshot
@@ -26,11 +34,22 @@ const THEME_STORAGE_KEY = 'enchant-calc-theme';
  */
 
 /**
+ * @typedef {object} SubmittedState
+ * @property {SolveResult | null} result
+ * @property {Array<{ side: 'current' | 'targets', row: number, name: string }>} missing
+ * @property {unknown} error
+ * @property {boolean} dirty
+ */
+
+/**
  * @typedef {object} AppState
  * @property {Slots} slots
  * @property {SlotDraft[]} current
  * @property {SlotDraft[]} targets
  * @property {UndoSnapshot | null} undoState
+ * @property {SubmittedState | null} submitted
+ * @property {PopularRecord[]} popularItems
+ * @property {boolean} popularLoaded
  */
 
 /** @returns {SlotDraft[]} */
@@ -49,7 +68,12 @@ const state = {
   current: emptyDrafts(),
   targets: emptyDrafts(),
   undoState: null,
+  submitted: null,
+  popularItems: [],
+  popularLoaded: false,
 };
+
+let popularRequestSeq = 0;
 
 /** @type {Record<string, { label: string, slots: Slots, current: Array<{id: string, rank: number}>, targets: Array<{id: string, rank: number}> }>} */
 const PRESETS = {
@@ -197,7 +221,96 @@ function initTheme() {
   });
 }
 
-/* ==================== 输入采集与状态校验 ==================== */
+/* ==================== 热门搜索持久化（服务端优先，静态页自动回退本机存储） ==================== */
+
+/** @returns {PopularRecord[]} */
+function readLocalPopular() {
+  try {
+    const raw = localStorage.getItem(LOCAL_POPULAR_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** @param {PopularRecord[]} records */
+function writeLocalPopular(records) {
+  try {
+    localStorage.setItem(LOCAL_POPULAR_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore quota/storage errors.
+  }
+}
+
+/** @param {SolveInput} input @returns {PopularRecord[]} */
+function recordPopularLocally(input) {
+  const built = buildPopularRecord(input);
+  if (!built) return rankPopularRecords(readLocalPopular(), MAX_POPULAR_ITEMS);
+  const all = readLocalPopular();
+  const idx = all.findIndex(item => item.key === built.record.key);
+  if (idx >= 0) {
+    all[idx] = {
+      ...built.record,
+      count: (Number(all[idx].count) || 0) + 1,
+      updatedAt: Date.now(),
+    };
+  } else {
+    all.push(built.record);
+  }
+  writeLocalPopular(all);
+  return rankPopularRecords(all, MAX_POPULAR_ITEMS);
+}
+
+async function fetchPopularList() {
+  const seq = ++popularRequestSeq;
+  try {
+    const res = await fetch('./api/popular', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (seq !== popularRequestSeq) return;
+    if (Array.isArray(data.items)) {
+      state.popularItems = data.items;
+      state.popularLoaded = true;
+      renderPopularList();
+      return;
+    }
+  } catch {
+    if (seq !== popularRequestSeq) return;
+    state.popularItems = rankPopularRecords(readLocalPopular(), MAX_POPULAR_ITEMS);
+    state.popularLoaded = true;
+    renderPopularList();
+  }
+}
+
+/** @param {SolveInput} input */
+async function trackPopularQuery(input) {
+  const seq = ++popularRequestSeq;
+  try {
+    const res = await fetch('./api/popular', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (seq !== popularRequestSeq) return;
+    if (Array.isArray(data.items)) {
+      state.popularItems = data.items;
+      state.popularLoaded = true;
+      renderPopularList();
+      return;
+    }
+  } catch {
+    if (seq !== popularRequestSeq) return;
+    state.popularItems = recordPopularLocally(input);
+    state.popularLoaded = true;
+    renderPopularList();
+  }
+}
+
+/* ==================== 输入采集与草稿状态管理 ==================== */
 
 /** @param {'current' | 'targets'} side */
 function getActiveDrafts(side) {
@@ -244,7 +357,12 @@ function findIncompleteRows() {
   return missing;
 }
 
-/* ==================== 槽位切换、预设与撤销 ==================== */
+/** Mark any previously displayed result as stale when user edits inputs. */
+function markDraftEdited() {
+  if (state.submitted && !state.submitted.dirty) {
+    state.submitted.dirty = true;
+  }
+}
 
 /** @param {string} summary */
 function saveUndo(summary) {
@@ -283,7 +401,8 @@ function setSlots(nextSlots) {
     state.undoState = null;
   }
   state.slots = nextSlots;
-  renderAll();
+  markDraftEdited();
+  renderView();
 }
 
 /** @param {string} presetKey */
@@ -291,7 +410,7 @@ function applyPreset(presetKey) {
   const preset = PRESETS[presetKey];
   if (!preset) return;
   if (hasAnyInput()) {
-    saveUndo(`已载入示例「${preset.label}」`);
+    saveUndo(`已填入示例「${preset.label}」`);
   } else {
     state.undoState = null;
   }
@@ -304,7 +423,8 @@ function applyPreset(presetKey) {
   preset.targets.forEach((item, idx) => {
     state.targets[idx] = { id: item.id, rank: item.rank };
   });
-  renderAll();
+  markDraftEdited();
+  renderView();
 }
 
 /** @param {'current' | 'targets'} side */
@@ -313,7 +433,60 @@ function clearSide(side) {
   if (!hasFilled) return;
   saveUndo(side === 'current' ? '已清空已有词条' : '已清空目标词条');
   state[side] = emptyDrafts();
-  renderAll();
+  markDraftEdited();
+  renderView();
+}
+
+/* ==================== 统一查询入口 ==================== */
+
+function submitQuery() {
+  const missing = findIncompleteRows();
+  if (missing.length > 0) {
+    state.submitted = { result: null, missing, error: null, dirty: false };
+    renderView({ side: missing[0].side, row: missing[0].row, field: 'rank' });
+    return;
+  }
+
+  const current = collectCompleteCurrent(getActiveDrafts('current'));
+  const targets = collectCompleteTargets(getActiveDrafts('targets'));
+  /** @type {SolveInput} */
+  const input = { slots: state.slots, current, targets };
+
+  try {
+    const result = solveEnchantPlan(input);
+    state.submitted = { result, missing: [], error: null, dirty: false };
+    renderView();
+    if (result.status === 'ok' || result.status === 'already_done') {
+      void trackPopularQuery(input);
+    }
+  } catch (error) {
+    state.submitted = { result: null, missing: [], error, dirty: false };
+    renderView();
+  }
+}
+
+/**
+ * Apply a popular item to the form and immediately execute submitQuery() (counts +1).
+ * @param {PopularRecord} record
+ */
+function applyPopularRecord(record) {
+  if (hasAnyInput()) {
+    saveUndo('已套用常见搜索方案');
+  } else {
+    state.undoState = null;
+  }
+  state.slots = record.slots;
+  state.current = emptyDrafts();
+  state.targets = emptyDrafts();
+  record.current.forEach((item, idx) => {
+    if (idx < MAX_SLOTS) state.current[idx] = { id: item.id, rank: item.rank };
+  });
+  record.targets.forEach((item, idx) => {
+    if (idx < MAX_SLOTS) state.targets[idx] = { id: item.id, rank: item.minRank };
+  });
+  submitQuery();
+  const resultEl = mustEl('result-section');
+  resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 /* ==================== 渲染槽位输入行 ==================== */
@@ -323,7 +496,7 @@ function clearSide(side) {
  * @param {number} rowIndex
  * @param {Set<string>} usedIds
  * @param {Map<string, number>} targetMinMap
- * @param {Set<string>} recommendedUnlockIds
+ * @param {Set<string> | null} recommendedUnlockIds
  */
 function buildSlotRow(side, rowIndex, usedIds, targetMinMap, recommendedUnlockIds) {
   const draft = state[side][rowIndex];
@@ -378,7 +551,7 @@ function buildSlotRow(side, rowIndex, usedIds, targetMinMap, recommendedUnlockId
     emptyVal.value = '';
     valSelect.appendChild(emptyVal);
   } else {
-    const chooseOpt = h('option', '', isTarget ? '选择最低要求' : '选择装备上的数值');
+    const chooseOpt = h('option', '', isTarget ? '选择最低要求' : '选择当前数值');
     chooseOpt.value = '';
     valSelect.appendChild(chooseOpt);
     for (let i = affix.tiers.length - 1; i >= 0; i--) {
@@ -403,42 +576,45 @@ function buildSlotRow(side, rowIndex, usedIds, targetMinMap, recommendedUnlockId
     const nextId = affixSelect.value;
     if (!nextId) {
       state[side][rowIndex] = { id: '', rank: null };
-      renderAll({ side, row: rowIndex, field: 'affix' });
     } else {
       const nextAffix = getAffixById(nextId);
-      // 已有词条不替玩家猜测满值，避免低数值被误算成已达标；目标词条默认满值并在下拉清晰标出
-      const defaultRank = isTarget && nextAffix ? nextAffix.tierCount : null;
-      state[side][rowIndex] = { id: nextId, rank: defaultRank };
-      renderAll({ side, row: rowIndex, field: isTarget ? 'affix' : 'rank' });
+      // 已有词条和目标词条选中后均默认满值，需要低数值时可再手调
+      state[side][rowIndex] = { id: nextId, rank: nextAffix ? nextAffix.tierCount : null };
     }
+    markDraftEdited();
+    renderView({ side, row: rowIndex, field: 'affix' });
   });
 
   valSelect.addEventListener('change', () => {
     state.undoState = null;
     const raw = valSelect.value;
     state[side][rowIndex].rank = raw ? Number(raw) : null;
-    renderAll({ side, row: rowIndex, field: 'rank' });
+    markDraftEdited();
+    renderView({ side, row: rowIndex, field: 'rank' });
   });
 
   clearBtn.addEventListener('click', () => {
     state.undoState = null;
     state[side][rowIndex] = { id: '', rank: null };
-    renderAll({ side, row: rowIndex, field: 'affix' });
+    markDraftEdited();
+    renderView({ side, row: rowIndex, field: 'affix' });
   });
 
   rowEl.append(idxBadge, affixSelect, valSelect, clearBtn);
   wrap.appendChild(rowEl);
 
-  // Inline row status hint
+  // Inline row status hint (strategy hints only shown for fresh submitted query)
   if (draft.id && draft.rank === null) {
     wrap.appendChild(
-      h('div', 'slot-status is-error', isTarget ? '请选择该目标的最低要求' : '请选择装备上当前的数值'),
+      h('div', 'slot-status is-error', isTarget ? '请选择该目标的最低要求' : '请选择当前数值'),
     );
   } else if (!isTarget && draft.id && draft.rank !== null && targetMinMap.size > 0) {
     const reqRank = targetMinMap.get(draft.id);
     if (reqRank !== undefined) {
       if (draft.rank >= reqRank) {
-        if (recommendedUnlockIds.has(draft.id)) {
+        if (recommendedUnlockIds === null) {
+          wrap.appendChild(h('div', 'slot-status is-muted', '数值已满足目标'));
+        } else if (recommendedUnlockIds.has(draft.id)) {
           wrap.appendChild(h('div', 'slot-status is-warn', '数值已达标 · 建议起手放开重洗'));
         } else {
           wrap.appendChild(h('div', 'slot-status is-ok', '✓ 已达标 · 建议保留锁定'));
@@ -458,11 +634,8 @@ function buildSlotRow(side, rowIndex, usedIds, targetMinMap, recommendedUnlockId
   return wrap;
 }
 
-/**
- * @param {Set<string>} recommendedUnlockIds
- */
+/** @param {Set<string> | null} recommendedUnlockIds */
 function renderInputPanels(recommendedUnlockIds) {
-  // Slot segmented buttons
   const buttons = mustEl('slots-selector').querySelectorAll('button[data-slots]');
   buttons.forEach(btn => {
     const val = Number(btn.getAttribute('data-slots'));
@@ -471,13 +644,20 @@ function renderInputPanels(recommendedUnlockIds) {
     btn.setAttribute('aria-checked', String(active));
   });
 
-  // Undo banner
   const noticeEl = mustEl('undo-notice');
   if (state.undoState) {
     mustEl('undo-notice-text').textContent = state.undoState.summary;
     noticeEl.hidden = false;
   } else {
     noticeEl.hidden = true;
+  }
+
+  const queryHint = mustEl('query-hint');
+  if (state.submitted?.dirty) {
+    queryHint.textContent = '条件已修改，点击「查询」更新方案';
+    queryHint.hidden = false;
+  } else {
+    queryHint.hidden = true;
   }
 
   const activeCurrent = getActiveDrafts('current');
@@ -507,7 +687,6 @@ function renderInputPanels(recommendedUnlockIds) {
 /* ==================== 阶段语义整理（精确处理对称合并与同轮搭配） ==================== */
 
 /**
- * 为对称合并后的阶段生成清晰的“本轮勾选自动锁定”标签与对称分组信息。
  * @param {Stage} stage
  * @param {OptimalPlan} plan
  * @returns {{ lockLabels: string[], skipLabels: string[], variableNameMap: Map<string, string> }}
@@ -558,8 +737,7 @@ function describeStageTargets(stage, plan) {
   const lockLabels = maskTargets(commonAuto).map(formatShortTarget);
   if (variableAuto !== 0) {
     const varTargets = maskTargets(variableAuto);
-    const label = `未出的 ${varTargets.map(formatShortTarget).join(' / ')}`;
-    lockLabels.push(label);
+    lockLabels.push(`未出的 ${varTargets.map(formatShortTarget).join(' / ')}`);
     const shortVar = `未出的 ${varTargets.map(t => t.name).join('/')}`;
     for (const vt of varTargets) {
       if (!(stage.representativeMask & (1 << vt.index))) {
@@ -578,7 +756,6 @@ function describeStageTargets(stage, plan) {
 }
 
 /**
- * 精确列出哪些“单出不锁”的词条在和哪几个“勾选目标”同轮齐出时可以顺带锁住，避免笼统表述导致多锁。
  * @param {Stage} stage
  * @param {OptimalPlan} plan
  * @returns {string[]}
@@ -629,11 +806,7 @@ function describeBonusRules(stage, plan) {
   return lines;
 }
 
-/**
- * 替换对称合并阶段分支文案中的代表词条名，避免已锁魔防的玩家看到“等魔防达标”。
- * @param {string} text
- * @param {Map<string, string>} variableNameMap
- */
+/** @param {string} text @param {Map<string, string>} variableNameMap */
 function rewriteSymmetricText(text, variableNameMap) {
   let out = text;
   for (const [from, to] of variableNameMap) {
@@ -644,11 +817,7 @@ function rewriteSymmetricText(text, variableNameMap) {
   return out;
 }
 
-/**
- * 为每个阶段分配人类可读的编号标签
- * @param {Stage[]} stages
- * @returns {Map<string, string>}
- */
+/** @param {Stage[]} stages @returns {Map<string, string>} */
 function buildStageLabels(stages) {
   /** @type {Map<number, Stage[]>} */
   const byLocks = new Map();
@@ -688,7 +857,6 @@ function renderSolvedPlan(plan) {
   const frag = document.createDocumentFragment();
   const nameById = new Map(plan.targets.map(t => [t.id, t.name]));
 
-  // 1. Summary Card
   const summaryCard = h('div', 'card summary-card');
 
   const tldrBox = h('div', 'tldr-box');
@@ -696,7 +864,6 @@ function renderSolvedPlan(plan) {
   tldrBox.appendChild(h('p', 'tldr-text', plan.tldrPath));
   summaryCard.appendChild(tldrBox);
 
-  // Initial action / unlock comparison callout FIRST (before stat boxes so mobile sees action immediately!)
   if (plan.initialAction.shouldUnlock && plan.keepAllBaseline) {
     const callout = h('div', 'callout is-unlock');
     const title = h('div', 'callout-title', '本轮起手操作：' + plan.initialAction.summary);
@@ -726,7 +893,6 @@ function renderSolvedPlan(plan) {
     summaryCard.appendChild(callout);
   }
 
-  // Below-target warning if any
   if (plan.currentSummary.belowTarget.length > 0) {
     const callout = h('div', 'callout is-info');
     const details = plan.currentSummary.belowTarget
@@ -736,7 +902,6 @@ function renderSolvedPlan(plan) {
     summaryCard.appendChild(callout);
   }
 
-  // Stats strip with honest probability wording
   const stats = h('div', 'stats-grid');
   stats.appendChild(buildStatTile('平均预计消耗', fmtStones(plan.expectedStones), '颗', true));
   stats.appendChild(buildStatTile('50% 概率不超过', fmtQuantile(plan.quantiles.p50)));
@@ -747,7 +912,6 @@ function renderSolvedPlan(plan) {
 
   frag.appendChild(summaryCard);
 
-  // 2. Step-by-step Stages Card
   const stagesCard = h('div', 'card stages-card');
   const stagesHeader = h('div', 'card-header');
   const headerText = h('div');
@@ -765,18 +929,14 @@ function renderSolvedPlan(plan) {
   for (const stage of plan.stages) {
     const item = h('div', 'stage-item' + (stage.isStartStage ? ' is-start' : ''));
 
-    // Top row
     const top = h('div', 'stage-top');
     const left = h('div', 'stage-head-left');
     const labelText = (stageLabels.get(stage.key) ?? '') + (stage.isStartStage ? '（当前起点）' : '');
     left.appendChild(h('span', 'stage-step-badge', labelText));
     left.appendChild(h('span', 'stage-locked-text', stage.lockedDisplay));
-
-    const costPill = h('span', 'stage-cost-pill num', `每次 ${stage.costPerRoll} 颗`);
-    top.append(left, costPill);
+    top.append(left, h('span', 'stage-cost-pill num', `每次 ${stage.costPerRoll} 颗`));
     item.appendChild(top);
 
-    // Body
     const body = h('div', 'stage-body');
     const { lockLabels, skipLabels, variableNameMap } = describeStageTargets(stage, plan);
 
@@ -823,7 +983,6 @@ function renderSolvedPlan(plan) {
       body.appendChild(synRow);
     }
 
-    // Meaningful branches
     const significantBranches = stage.branches.filter(b => b.branchProb >= 0.01 || b.unlockedIds.length > 0);
     if (significantBranches.length > 1 || significantBranches.some(b => b.unlockedIds.length > 0)) {
       const branchBox = h('div', 'stage-branches');
@@ -843,7 +1002,6 @@ function renderSolvedPlan(plan) {
       body.appendChild(branchBox);
     }
 
-    // Quiet metadata row
     const meta = h('div', 'stage-meta num');
     meta.appendChild(h('span', '', `本阶段平均消耗约 ${fmtStones(stage.expectedStageStones)} 颗`));
     meta.appendChild(h('span', '', `单次推进概率 ${fmtPercent(stage.triggerProbPerRoll)}`));
@@ -861,45 +1019,42 @@ function renderSolvedPlan(plan) {
   return frag;
 }
 
-/**
- * @returns {{ result: SolveResult | null, missing: ReturnType<typeof findIncompleteRows>, error: unknown }}
- */
-function evaluateCurrentState() {
-  const missing = findIncompleteRows();
-  if (missing.length > 0) {
-    return { result: null, missing, error: null };
-  }
-  const current = collectCompleteCurrent(getActiveDrafts('current'));
-  const targets = collectCompleteTargets(getActiveDrafts('targets'));
-  try {
-    const result = solveEnchantPlan({ slots: state.slots, current, targets });
-    return { result, missing: [], error: null };
-  } catch (error) {
-    return { result: null, missing: [], error };
-  }
-}
-
-/** @param {ReturnType<typeof evaluateCurrentState>} evaluation */
-function renderResult(evaluation) {
+function renderResult() {
   const container = mustEl('result-section');
   const srStatus = mustEl('sr-status');
   container.replaceChildren();
 
-  if (evaluation.missing.length > 0) {
+  if (!state.submitted) {
+    const box = h('div', 'empty-state');
+    box.appendChild(h('strong', '', '选好条件后，点击上方「查询」查看最优洗法'));
+    box.appendChild(h('span', '', '也可以点下方常见搜索方案，或上方「快速填入」后点查询'));
+    container.appendChild(box);
+    return;
+  }
+
+  if (state.submitted.dirty) {
+    const box = h('div', 'empty-state');
+    box.appendChild(h('strong', '', '输入条件已更改'));
+    box.appendChild(h('span', '', '请点击上方「查询」按钮，按新条件重新计算最省洗法'));
+    container.appendChild(box);
+    return;
+  }
+
+  if (state.submitted.missing.length > 0) {
     const box = h('div', 'empty-state');
     box.appendChild(h('strong', '', '还有词条未选数值'));
-    const desc = evaluation.missing
+    const desc = state.submitted.missing
       .map(m => `${m.side === 'current' ? '已有词条' : '目标词条'}第 ${m.row + 1} 栏「${m.name}」`)
       .join('、');
-    box.appendChild(h('span', '', `请先为 ${desc} 选好数值，或点击该行右侧 × 清空`));
+    box.appendChild(h('span', '', `请先为 ${desc} 选好数值，或点击该行右侧 × 清空后再查询`));
     container.appendChild(box);
     srStatus.textContent = `请先补全 ${desc} 的数值`;
     return;
   }
 
-  if (evaluation.error) {
+  if (state.submitted.error) {
     const box = h('div', 'empty-state');
-    const msg = evaluation.error instanceof Error ? evaluation.error.message : String(evaluation.error);
+    const msg = state.submitted.error instanceof Error ? state.submitted.error.message : String(state.submitted.error);
     const isInternal = msg.includes('方程组');
     box.appendChild(h('strong', '', isInternal ? '暂时算不出这组配置' : '输入有误'));
     box.appendChild(
@@ -910,13 +1065,13 @@ function renderResult(evaluation) {
     return;
   }
 
-  const result = evaluation.result;
+  const result = state.submitted.result;
   if (!result || result.status === 'empty_targets') {
     const box = h('div', 'empty-state');
-    box.appendChild(h('strong', '', '选 1 条以上目标词条，即可算出最省洗法'));
-    box.appendChild(h('span', '', '也可以点上方「载入示例」，直接查看常见洗法与省石头对比'));
+    box.appendChild(h('strong', '', '请先选择至少 1 条目标词条'));
+    box.appendChild(h('span', '', '在右侧「目标词条」选好想要的词条后，再点击「查询」'));
     container.appendChild(box);
-    srStatus.textContent = '请选择至少一条目标词条';
+    srStatus.textContent = '请先选择至少一条目标词条';
     return;
   }
 
@@ -936,6 +1091,47 @@ function renderResult(evaluation) {
   srStatus.textContent = `方案已更新，平均预计消耗 ${fmtStones(result.expectedStones)} 颗重铸石`;
 }
 
+/* ==================== 渲染常见搜索方案 ==================== */
+
+function renderPopularList() {
+  const listEl = mustEl('popular-list');
+  const badgeEl = mustEl('popular-count-badge');
+  listEl.replaceChildren();
+
+  if (!state.popularLoaded) {
+    listEl.appendChild(h('div', 'popular-empty', '正在读取常见搜索方案…'));
+    badgeEl.hidden = true;
+    return;
+  }
+
+  if (state.popularItems.length === 0) {
+    listEl.appendChild(h('div', 'popular-empty', '暂无搜索记录，点击上方「查询」后会自动统计并显示在这里'));
+    badgeEl.hidden = true;
+    return;
+  }
+
+  badgeEl.textContent = `当前 ${state.popularItems.length} 条`;
+  badgeEl.hidden = false;
+
+  state.popularItems.forEach((record, idx) => {
+    const btn = h('button', 'popular-item');
+    btn.type = 'button';
+
+    const main = h('span', 'popular-item-main');
+    main.appendChild(h('span', 'popular-rank num', String(idx + 1)));
+    main.appendChild(h('span', 'popular-summary', record.summary));
+
+    const stonesText = record.expectedStones === 0 ? '0颗' : `约${fmtStones(record.expectedStones)}颗`;
+    const meta = h('span', 'popular-meta num', `${stonesText} · 查过 ${intFmt.format(record.count)} 次`);
+
+    btn.append(main, meta);
+    btn.addEventListener('click', () => applyPopularRecord(record));
+    listEl.appendChild(btn);
+  });
+}
+
+/* ==================== 统一视图渲染与焦点保留 ==================== */
+
 /** @param {FocusTarget} [focusTarget] */
 function restoreFocus(focusTarget) {
   if (!focusTarget) return;
@@ -947,15 +1143,13 @@ function restoreFocus(focusTarget) {
 }
 
 /** @param {FocusTarget} [focusTarget] */
-function renderAll(focusTarget) {
-  const evaluation = evaluateCurrentState();
-  const unlockIds = new Set(
-    evaluation.result && evaluation.result.status === 'ok'
-      ? evaluation.result.initialAction.unlockIds
-      : [],
-  );
+function renderView(focusTarget) {
+  const unlockIds = state.submitted && !state.submitted.dirty && state.submitted.result?.status === 'ok'
+    ? new Set(state.submitted.result.initialAction.unlockIds)
+    : null;
   renderInputPanels(unlockIds);
-  renderResult(evaluation);
+  renderResult();
+  renderPopularList();
   restoreFocus(focusTarget);
 }
 
@@ -985,13 +1179,29 @@ function initEvents() {
     state.current = cloneDrafts(snap.prevCurrent);
     state.targets = cloneDrafts(snap.prevTargets);
     state.undoState = null;
-    renderAll();
+    markDraftEdited();
+    renderView();
   });
 
   mustEl('clear-current-btn').addEventListener('click', () => clearSide('current'));
   mustEl('clear-target-btn').addEventListener('click', () => clearSide('targets'));
+  mustEl('query-btn').addEventListener('click', () => submitQuery());
+
+  mustEl('input-grid').addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      submitQuery();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void fetchPopularList();
+    }
+  });
 }
 
 initTheme();
 initEvents();
-renderAll();
+renderView();
+void fetchPopularList();
