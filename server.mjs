@@ -18,6 +18,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(__dirname, 'web');
 const DEFAULT_DATA_FILE = path.resolve(__dirname, 'data', 'popular-queries.json');
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_STORED_RECORDS = 500;
+const RATE_WINDOW_MS = 60_000;
+const MAX_POSTS_PER_IP = 30;
+const MAX_POSTS_GLOBAL = 120;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'no-referrer',
+};
 
 /** @type {Record<string, string>} */
 const MIME_TYPES = {
@@ -35,9 +45,10 @@ const MIME_TYPES = {
  * Persistent in-memory + atomic-JSON store for all queried plans.
  */
 export class PopularStore {
-  /** @param {string} dataFile */
-  constructor(dataFile) {
+  /** @param {string} dataFile @param {{ maxRecords?: number }} [options] */
+  constructor(dataFile, options = {}) {
     this.dataFile = dataFile;
+    this.maxRecords = options.maxRecords ?? MAX_STORED_RECORDS;
     /** @type {Map<string, PopularRecord>} */
     this.records = new Map();
     this.load();
@@ -121,6 +132,9 @@ export class PopularStore {
       existing.expectedStones = record.expectedStones;
       existing.rulesVersion = RULES_VERSION;
     } else {
+      if (this.records.size >= this.maxRecords) {
+        this.evictOne();
+      }
       this.records.set(record.key, record);
     }
     this.save();
@@ -128,6 +142,77 @@ export class PopularStore {
     if (!saved) throw new Error('保存查询记录失败');
     return { item: saved, items: this.getTop() };
   }
+
+  evictOne() {
+    /** @type {PopularRecord | null} */
+    let victim = null;
+    for (const rec of this.records.values()) {
+      if (
+        !victim ||
+        rec.count < victim.count ||
+        (rec.count === victim.count && rec.updatedAt < victim.updatedAt)
+      ) {
+        victim = rec;
+      }
+    }
+    if (victim) this.records.delete(victim.key);
+  }
+}
+
+/**
+ * Fixed-window sliding limiter for public POST /api/popular protection.
+ */
+class PostRateLimiter {
+  /** @param {{ windowMs?: number, maxPerIp?: number, maxGlobal?: number }} [options] */
+  constructor(options = {}) {
+    this.windowMs = options.windowMs ?? RATE_WINDOW_MS;
+    this.maxPerIp = options.maxPerIp ?? MAX_POSTS_PER_IP;
+    this.maxGlobal = options.maxGlobal ?? MAX_POSTS_GLOBAL;
+    /** @type {Map<string, number[]>} */
+    this.byIp = new Map();
+    /** @type {number[]} */
+    this.globalHits = [];
+  }
+
+  /** @param {string} ip @param {number} [now] @returns {boolean} */
+  allow(ip, now = Date.now()) {
+    const cutoff = now - this.windowMs;
+    while (this.globalHits.length > 0 && this.globalHits[0] <= cutoff) {
+      this.globalHits.shift();
+    }
+    if (this.globalHits.length >= this.maxGlobal) return false;
+
+    const hits = this.byIp.get(ip) ?? [];
+    while (hits.length > 0 && hits[0] <= cutoff) {
+      hits.shift();
+    }
+    if (hits.length >= this.maxPerIp) {
+      this.byIp.set(ip, hits);
+      return false;
+    }
+
+    hits.push(now);
+    this.byIp.set(ip, hits);
+    this.globalHits.push(now);
+
+    if (this.byIp.size > 1000) {
+      for (const [key, list] of this.byIp) {
+        if (list.length === 0 || list[list.length - 1] <= cutoff) {
+          this.byIp.delete(key);
+        }
+      }
+    }
+    return true;
+  }
+}
+
+/** @param {http.IncomingMessage} req */
+function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+  return req.socket.remoteAddress ?? 'unknown';
 }
 
 /** @param {http.IncomingMessage} req @returns {Promise<string>} */
@@ -154,6 +239,7 @@ function readBody(req) {
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
@@ -162,17 +248,28 @@ function sendJson(res, status, data) {
 
 /**
  * Create the calculator HTTP server (serving static web/ + /api/popular).
- * @param {{ dataFile?: string, webDir?: string }} [options]
+ * @param {{ dataFile?: string, webDir?: string, maxRecords?: number, maxPostsPerIp?: number, maxPostsGlobal?: number }} [options]
  */
 export function createCalculatorServer(options = {}) {
   const dataFile = options.dataFile ?? DEFAULT_DATA_FILE;
   const webDir = path.resolve(options.webDir ?? WEB_DIR);
-  const store = new PopularStore(dataFile);
+  const store = new PopularStore(dataFile, { maxRecords: options.maxRecords });
+  const limiter = new PostRateLimiter({
+    maxPerIp: options.maxPostsPerIp,
+    maxGlobal: options.maxPostsGlobal,
+  });
 
   const server = http.createServer(async (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
-      const pathname = decodeURIComponent(reqUrl.pathname);
+      let pathname;
+      try {
+        pathname = decodeURIComponent(reqUrl.pathname);
+      } catch {
+        res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
+      }
 
       if (pathname === '/api/popular') {
         if (req.method === 'GET') {
@@ -180,6 +277,10 @@ export function createCalculatorServer(options = {}) {
           return;
         }
         if (req.method === 'POST') {
+          if (!limiter.allow(getClientIp(req))) {
+            sendJson(res, 429, { error: '查询过于频繁，请稍后再试' });
+            return;
+          }
           let raw = '';
           try {
             raw = await readBody(req);
@@ -228,6 +329,7 @@ export function createCalculatorServer(options = {}) {
 
       const ext = path.extname(fullPath).toLowerCase();
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
         'Cache-Control': 'no-cache',
       });
@@ -242,6 +344,8 @@ export function createCalculatorServer(options = {}) {
       }
     }
   });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
 
   return { server, store };
 }

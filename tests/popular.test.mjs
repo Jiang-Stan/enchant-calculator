@@ -297,6 +297,70 @@ test('HTTP 服务正常提供静态文件与 /api/popular 读写并拦截非法�
       body: '{bad',
     });
     assert.equal(badJson.status, 400);
+
+    // 5. Security headers & malformed path handling
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(htmlRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    const badPath = await fetch(`${baseUrl}/%E0%A4%A`);
+    assert.equal(badPath.status, 400);
+  } finally {
+    await new Promise(resolve => server.close(() => resolve(undefined)));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('公网防护：单 IP 频率限制与存储条目上限淘汰低频旧记录', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'enchant-guard-'));
+  const file = path.join(dir, 'popular.json');
+  const { server, store } = createCalculatorServer({
+    dataFile: file,
+    maxRecords: 3,
+    maxPostsPerIp: 2,
+    maxPostsGlobal: 10,
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Store cap: record 3 items, bump item 1 count to 2, then add 4th -> lowest/oldest is evicted, item 1 kept
+    store.record({ slots: 4, current: [], targets: [{ id: 'crit_dmg', minRank: 26 }] }, 1000);
+    store.record({ slots: 4, current: [], targets: [{ id: 'crit_dmg', minRank: 26 }] }, 1001);
+    store.record({ slots: 4, current: [], targets: [{ id: 'dot', minRank: 15 }] }, 1002);
+    store.record({ slots: 4, current: [], targets: [{ id: 'atk', minRank: 11 }] }, 1003);
+    store.record({ slots: 4, current: [], targets: [{ id: 'matk', minRank: 11 }] }, 1004);
+    assert.equal(store.records.size, 3);
+    assert.ok(store.getTop().some(r => r.targets[0].id === 'crit_dmg'));
+    assert.ok(!store.getTop().some(r => r.targets[0].id === 'dot'));
+
+    // Per-IP rate limit: 2 allowed, 3rd returns 429; different CF-Connecting-IP still allowed
+    const payload = JSON.stringify({ slots: 4, current: [], targets: [{ id: 'crit', minRank: 5 }] });
+    const r1 = await fetch(`${baseUrl}/api/popular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: payload,
+    });
+    const r2 = await fetch(`${baseUrl}/api/popular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: payload,
+    });
+    const r3 = await fetch(`${baseUrl}/api/popular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+      body: payload,
+    });
+    const otherIp = await fetch(`${baseUrl}/api/popular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.11' },
+      body: payload,
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 429);
+    assert.equal(otherIp.status, 200);
   } finally {
     await new Promise(resolve => server.close(() => resolve(undefined)));
     fs.rmSync(dir, { recursive: true, force: true });
