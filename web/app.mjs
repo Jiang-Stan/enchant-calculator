@@ -76,7 +76,8 @@ const state = {
 };
 
 let popularRequestSeq = 0;
-let useLocalPopularOnly = false;
+let useLocalPopularOnly =
+  document.documentElement.dataset.staticHost === '1' || window.location.protocol === 'file:';
 
 /** @type {Record<string, { label: string, slots: Slots, current: Array<{id: string, rank: number}>, targets: Array<{id: string, rank: number}> }>} */
 const PRESETS = {
@@ -305,9 +306,15 @@ async function fetchPopularList() {
   }
   try {
     const res = await fetch('./api/popular', { cache: 'no-store' });
-    if (res.status === 404 || res.status === 405) {
+    const contentType = res.headers.get('content-type') || '';
+    if (
+      res.status === 403 ||
+      res.status === 404 ||
+      res.status === 405 ||
+      (res.ok && !contentType.includes('application/json'))
+    ) {
       useLocalPopularOnly = true;
-      throw new Error('HTTP ' + res.status);
+      throw new Error('Static host or non-JSON response: HTTP ' + res.status);
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
@@ -318,6 +325,8 @@ async function fetchPopularList() {
       renderPopularList();
       return;
     }
+    useLocalPopularOnly = true;
+    throw new Error('Unexpected payload');
   } catch {
     if (seq !== popularRequestSeq) return;
     state.popularItems = rankPopularRecords(readLocalPopular(), MAX_POPULAR_ITEMS);
@@ -341,9 +350,15 @@ async function trackPopularQuery(input) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
-    if (res.status === 404 || res.status === 405) {
+    const contentType = res.headers.get('content-type') || '';
+    if (
+      res.status === 403 ||
+      res.status === 404 ||
+      res.status === 405 ||
+      (res.ok && !contentType.includes('application/json'))
+    ) {
       useLocalPopularOnly = true;
-      throw new Error('HTTP ' + res.status);
+      throw new Error('Static host or non-JSON response: HTTP ' + res.status);
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
@@ -354,6 +369,8 @@ async function trackPopularQuery(input) {
       renderPopularList();
       return;
     }
+    useLocalPopularOnly = true;
+    throw new Error('Unexpected payload');
   } catch {
     if (seq !== popularRequestSeq) return;
     state.popularItems = recordPopularLocally(input);
