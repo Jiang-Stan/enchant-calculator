@@ -11,6 +11,7 @@ import {
   buildPopularRecord,
   rankPopularRecords,
 } from './popular.mjs';
+import { buildDefaultPopularRecords } from './default-popular.mjs';
 
 /** @typedef {import('./solver.mjs').Slots} Slots */
 /** @typedef {import('./solver.mjs').SolveInput} SolveInput */
@@ -75,6 +76,7 @@ const state = {
 };
 
 let popularRequestSeq = 0;
+let useLocalPopularOnly = false;
 
 /** @type {Record<string, { label: string, slots: Slots, current: Array<{id: string, rank: number}>, targets: Array<{id: string, rank: number}> }>} */
 const PRESETS = {
@@ -228,9 +230,9 @@ function initTheme() {
 function readLocalPopular() {
   try {
     const raw = localStorage.getItem(LOCAL_POPULAR_KEY);
-    if (!raw) return [];
+    if (raw === null) return buildDefaultPopularRecords();
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed) || parsed.length === 0) return buildDefaultPopularRecords();
     let dirty = false;
     /** @type {PopularRecord[]} */
     const fresh = [];
@@ -257,10 +259,11 @@ function readLocalPopular() {
         dirty = true;
       }
     }
+    if (fresh.length === 0) return buildDefaultPopularRecords();
     if (dirty) writeLocalPopular(fresh);
     return fresh;
   } catch {
-    return [];
+    return buildDefaultPopularRecords();
   }
 }
 
@@ -294,8 +297,18 @@ function recordPopularLocally(input) {
 
 async function fetchPopularList() {
   const seq = ++popularRequestSeq;
+  if (useLocalPopularOnly) {
+    state.popularItems = rankPopularRecords(readLocalPopular(), MAX_POPULAR_ITEMS);
+    state.popularLoaded = true;
+    renderPopularList();
+    return;
+  }
   try {
     const res = await fetch('./api/popular', { cache: 'no-store' });
+    if (res.status === 404 || res.status === 405) {
+      useLocalPopularOnly = true;
+      throw new Error('HTTP ' + res.status);
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (seq !== popularRequestSeq) return;
@@ -316,12 +329,22 @@ async function fetchPopularList() {
 /** @param {SolveInput} input */
 async function trackPopularQuery(input) {
   const seq = ++popularRequestSeq;
+  if (useLocalPopularOnly) {
+    state.popularItems = recordPopularLocally(input);
+    state.popularLoaded = true;
+    renderPopularList();
+    return;
+  }
   try {
     const res = await fetch('./api/popular', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
+    if (res.status === 404 || res.status === 405) {
+      useLocalPopularOnly = true;
+      throw new Error('HTTP ' + res.status);
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (seq !== popularRequestSeq) return;
