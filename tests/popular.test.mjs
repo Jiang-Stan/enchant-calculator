@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildPopularRecord, canonicalizeAndSolve, formatCompactSummary } from '../web/popular.mjs';
+import { buildDefaultPopularRecords } from '../web/default-popular.mjs';
+import { RULES_VERSION } from '../web/rules.mjs';
 import { PopularStore, createCalculatorServer } from '../server.mjs';
 
 test('规范键与极简摘要对已有词条和目标词条的输入顺序无关', () => {
@@ -364,5 +366,16 @@ test('公网防护：单 IP 频率限制与存储条目上限淘汰低频旧记�
   } finally {
     await new Promise(resolve => server.close(() => resolve(undefined)));
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('静态托管默认内置 10 条精选高频记录且规范键唯一', () => {
+  const records = buildDefaultPopularRecords();
+  assert.equal(records.length, 10);
+  assert.equal(new Set(records.map(r => r.key)).size, 10);
+  for (const r of records) {
+    assert.equal(r.rulesVersion, RULES_VERSION);
+    assert.ok(r.summary.includes('→'));
+    assert.ok(r.expectedStones > 0);
   }
 });
